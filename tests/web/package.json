@@ -1,0 +1,6 @@
+{
+  "name": "dashman-escape-web-tests",
+  "private": true,
+  "scripts": { "test": "node test.js" },
+  "devDependencies": { "playwright": "^1.63.0" }
+}

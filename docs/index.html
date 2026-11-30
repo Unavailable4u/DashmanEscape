@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Dashman Escape</title>
+<meta name="description" content="Dash past the stickmen and slip through the gate before it closes. Play Dashman Escape in your browser.">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23000'/%3E%3Cg fill='none' stroke='%2333d17a' stroke-width='5' stroke-linecap='round'%3E%3Ccircle cx='32' cy='16' r='7'/%3E%3Cpath d='M32 23v20M32 28l-13 10M32 28l13 -6M32 43l-9 14M32 43l9 14'/%3E%3C/g%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #000;
+    --green: #33d17a;
+    --green-dim: #1d7a47;
+    --red: #e5484d;
+    --text: #d9e2dc;
+    --muted: #7d8a82;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    font-family: Georgia, "Times New Roman", serif; color: var(--text);
+    -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+  }
+  #stage { position: relative; touch-action: none; background: #000; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+  /* Overlays are sized in "u" = CSS pixels per game unit, so they scale with the canvas. */
+  .screen {
+    position: absolute; inset: 0; display: none; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center;
+    padding: calc(var(--u) * 20);
+  }
+  .screen.on { display: flex; }
+  #intro, #end { background: #000; }
+  #pause { background: rgba(0, 0, 0, .55); }
+  h1 {
+    margin: 0; font-weight: 700; letter-spacing: .04em; color: var(--green);
+    font-size: calc(var(--u) * 84); min-height: 1.2em; text-shadow: 0 0 24px rgba(51, 209, 122, .35);
+  }
+  h1 .caret { display: inline-block; width: .06em; height: .8em; background: var(--green); margin-left: .08em; animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .result-win  { color: var(--green); }
+  .result-lose { color: var(--red); text-shadow: 0 0 24px rgba(229, 72, 77, .35); }
+  .stats { margin: calc(var(--u) * 14) 0 calc(var(--u) * 34); font-size: calc(var(--u) * 26); color: var(--text); line-height: 1.5; }
+  .help {
+    margin: calc(var(--u) * 24) 0 calc(var(--u) * 40); font-size: calc(var(--u) * 21); line-height: 1.7;
+    color: var(--muted); max-width: calc(var(--u) * 760);
+  }
+  .help b { color: var(--text); font-weight: 600; }
+  .row { display: flex; gap: calc(var(--u) * 40); flex-wrap: wrap; justify-content: center; }
+  button {
+    font: inherit; color: var(--green); background: transparent; cursor: pointer;
+    border: calc(var(--u) * 3) solid var(--green); border-radius: calc(var(--u) * 4);
+    min-width: calc(var(--u) * 220); height: calc(var(--u) * 66); padding: 0 calc(var(--u) * 20);
+    font-size: calc(var(--u) * 28); letter-spacing: .06em; text-transform: uppercase;
+    transition: background .15s, color .15s;
+  }
+  button:hover, button:focus-visible { background: var(--green); color: #000; outline: none; }
+  button.alt { color: var(--text); border-color: var(--muted); }
+  button.alt:hover, button.alt:focus-visible { background: var(--text); color: #000; }
+  .hidden { visibility: hidden; }
+
+  #hud { position: absolute; top: calc(var(--u) * 12); right: calc(var(--u) * 34); display: none; gap: calc(var(--u) * 8); }
+  #hud.on { display: flex; }
+  #hud button {
+    min-width: calc(var(--u) * 52); width: auto; height: calc(var(--u) * 40); padding: 0 calc(var(--u) * 12);
+    font-size: calc(var(--u) * 16); color: #222; border-color: rgba(0, 0, 0, .45); text-transform: none;
+  }
+  #hud button:hover, #hud button:focus-visible { background: #222; color: #fff; }
+
+  #rotate {
+    position: fixed; inset: 0; display: none; z-index: 10; background: #000; color: var(--text);
+    align-items: center; justify-content: center; text-align: center; padding: 24px; font-size: 20px; line-height: 1.5;
+  }
+  @media (pointer: coarse) and (orientation: portrait) { #rotate { display: flex; } }
+  noscript { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; color: #fff; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c" aria-label="Dashman Escape game board" role="img"></canvas>
+
+  <div id="hud">
+    <button id="btn-pause" type="button" title="Pause (P)">Pause</button>
+    <button id="btn-sound" type="button" title="Sound (M)">Sound: on</button>
+  </div>
+
+  <section id="intro" class="screen on" aria-live="polite">
+    <h1 id="title"><span id="typed"></span><span class="caret"></span></h1>
+    <div id="intro-extra" class="hidden">
+      <p class="help">
+        Reach the right-hand gate while it is <b>open</b>. Don't get caught.<br>
+        <b>Move</b> W A S D / arrow keys &nbsp;·&nbsp; <b>Dash</b> click toward the cursor (or Space)<br>
+        3 dashes, then a 10&nbsp;second cooldown &nbsp;·&nbsp; <b>P</b> pause &nbsp;·&nbsp; <b>M</b> mute<br>
+        <span class="touch-only">Touch: drag on the <b>left</b> side to move, tap the <b>right</b> side to dash.</span>
+      </p>
+      <div class="row"><button id="btn-start" type="button">Start game</button></div>
+    </div>
+  </section>
+
+  <section id="end" class="screen" aria-live="polite">
+    <h1 id="end-title"></h1>
+    <p class="stats" id="end-stats"></p>
+    <div class="row">
+      <button id="btn-restart" type="button">Restart</button>
+      <button id="btn-menu" type="button" class="alt">Menu</button>
+    </div>
+    <p class="help" style="margin-top:calc(var(--u)*26)">R / Enter = restart &nbsp;·&nbsp; Esc = menu</p>
+  </section>
+
+  <section id="pause" class="screen" aria-live="polite">
+    <h1 style="color:#fff;text-shadow:none">Paused</h1>
+    <p class="stats">Press P or tap to continue</p>
+    <div class="row"><button id="btn-resume" type="button">Resume</button></div>
+  </section>
+</div>
+
+<div id="rotate">Please rotate your device to landscape to play Dashman Escape.</div>
+<noscript>Dashman Escape needs JavaScript to run.</noscript>
+
+<script>
+(() => {
+  'use strict';
+
+  // ---------------------------------------------------------------------
+  // Rules - identical to game/dashman.cpp (speeds are px per 1/60 s tick)
+  // ---------------------------------------------------------------------
+  const W = 1530, H = 790, TICK = 1 / 60;
+  const PLAYER_SPEED = 3.5, ENEMY_SPEED = 2.5, DASH_SPEED = 16, DASH_LENGTH = 200;
+  const MAX_DASHES = 3, COOLDOWN = 10;
+  const ENEMY_COUNT = 6, SPAWN_INTERVAL = 2, CATCH_RADIUS = 35, ENEMY_SPACING = 30;
+  const GATE_CYCLE = 8, GATE_OPEN_AT = 5, GATE_HALF_H = 60;
+  const ENTRY_X = 60, WALL_MARGIN = 40, FLOOR_MARGIN = 50, MAX_TRAIL = 5;
+
+  const clamp = (v, lo, hi) => v < lo ? lo : (v > hi ? hi : v);
+
+  const game = {
+    rng: Math.random,
+    onEvent: () => {},
+    // input, written by the controls below
+    input: { x: 0, y: 0 },           // movement vector, length <= 1
+    reset() {
+      Object.assign(this, {
+        px: -50, py: H / 2, entering: true,
+        dashing: false, ddx: 0, ddy: 0, dashLeft: 0,
+        dashes: MAX_DASHES, cooling: false, coolLeft: 0,
+        time: 0, gateOpen: false, caught: false, escaped: false,
+        trail: [],
+        enemies: Array.from({ length: ENEMY_COUNT }, () => ({
+          x: W - 20, y: Math.floor(this.rng() * (H - 100)) + 50, active: false
+        })),
+      });
+    },
+    gatePhase() {
+      const t = this.time % GATE_CYCLE, open = t >= GATE_OPEN_AT;
+      return { open, secs: open ? GATE_CYCLE - t : GATE_OPEN_AT - t };
+    },
+    dash(mx, my) {
+      if (this.entering || this.dashing || this.cooling || this.caught || this.escaped) return false;
+      const dx = mx - this.px, dy = my - this.py, d = Math.hypot(dx, dy);
+      if (d < 1) return false;
+      this.dashing = true; this.dashLeft = DASH_LENGTH; this.ddx = dx / d; this.ddy = dy / d;
+      if (--this.dashes <= 0) { this.cooling = true; this.coolLeft = COOLDOWN; }
+      this.onEvent('dash');
+      return true;
+    },
+    clampPlayer() {
+      let maxX = W - WALL_MARGIN;
+      if (this.gateOpen && Math.abs(this.py - H / 2) < GATE_HALF_H) maxX += 10;   // the open gate lets you through
+      this.px = clamp(this.px, WALL_MARGIN, maxX);
+      this.py = clamp(this.py, WALL_MARGIN, H - FLOOR_MARGIN);
+    },
+    tick() {
+      if (this.caught || this.escaped) return;
+      this.time += TICK;
+      const was = this.gateOpen;
+      this.gateOpen = this.gatePhase().open;
+      if (this.gateOpen && !was) this.onEvent('gate');
+
+      if (this.cooling) {
+        this.coolLeft -= TICK;
+        if (this.coolLeft <= 0) { this.cooling = false; this.dashes = MAX_DASHES; this.onEvent('ready'); }
+      }
+
+      this.trail.unshift({ x: this.px, y: this.py });
+      if (this.trail.length > MAX_TRAIL) this.trail.pop();
+
+      if (this.entering) {
+        this.px += PLAYER_SPEED;
+        if (this.px >= ENTRY_X) this.entering = false;
+      } else if (this.dashing) {
+        this.px += this.ddx * DASH_SPEED; this.py += this.ddy * DASH_SPEED;
+        this.dashLeft -= DASH_SPEED;
+        if (this.dashLeft <= 0) this.dashing = false;
+        this.clampPlayer();
+      } else {
+        this.px += this.input.x * PLAYER_SPEED; this.py += this.input.y * PLAYER_SPEED;
+        this.clampPlayer();
+      }
+
+      this.enemies.forEach((e, i) => {
+        if (!e.active && this.time > i * SPAWN_INTERVAL) { e.active = true; e.x = W - 20; }
+      });
+
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (!e.active) continue;
+        const dx = this.px - e.x, dy = this.py - e.y, d = Math.hypot(dx, dy);
+        if (d > 0) { e.x += dx / d * ENEMY_SPEED; e.y += dy / d * ENEMY_SPEED; }
+        for (let j = 0; j < i; j++) {            // keep chasers from piling onto one point
+          const o = this.enemies[j];
+          if (!o.active) continue;
+          let sx = e.x - o.x, sy = e.y - o.y, sd = Math.hypot(sx, sy);
+          if (sd < ENEMY_SPACING) {
+            if (sd < 0.01) { sx = Math.cos(i); sy = Math.sin(i); sd = 0; }   // exactly stacked: pick a direction
+            else { sx /= sd; sy /= sd; }
+            const push = (ENEMY_SPACING - sd) * 0.5;
+            e.x += sx * push; e.y += sy * push;
+            o.x -= sx * push; o.y -= sy * push;
+          }
+        }
+        if (!this.entering && d < CATCH_RADIUS) this.caught = true;
+      }
+
+      if (!this.entering && this.gateOpen && this.px > W - WALL_MARGIN && Math.abs(this.py - H / 2) < GATE_HALF_H)
+        this.escaped = true;
+    },
+  };
+  game.reset();
+  window.__dashman = game;   // handy for debugging / automated tests
+
+  // ---------------------------------------------------------------------
+  // DOM
+  // ---------------------------------------------------------------------
+  const $ = id => document.getElementById(id);
+  const stage = $('stage'), canvas = $('c'), ctx = canvas.getContext('2d');
+  const screens = { intro: $('intro'), end: $('end'), pause: $('pause') };
+  const hud = $('hud');
+
+  let mode = 'intro';            // intro | play | pause | end
+  let scale = 1;
+
+  function show(name) {
+    for (const k in screens) screens[k].classList.toggle('on', k === name);
+    hud.classList.toggle('on', mode === 'play' || mode === 'pause');
+  }
+
+  function fit() {
+    const vw = window.innerWidth, vh = window.innerHeight;
+    scale = Math.min(vw / W, vh / H);
+    stage.style.width = Math.floor(W * scale) + 'px';
+    stage.style.height = Math.floor(H * scale) + 'px';
+    stage.style.setProperty('--u', scale + 'px');
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    canvas.width = Math.round(W * scale * dpr);
+    canvas.height = Math.round(H * scale * dpr);
+  }
+  window.addEventListener('resize', fit);
+  fit();
+
+  // ---------------------------------------------------------------------
+  // Best time (localStorage may be blocked, so every access is guarded)
+  // ---------------------------------------------------------------------
+  let best = null;
+  try { const v = parseFloat(localStorage.getItem('dashman-best')); if (v > 0) best = v; } catch (e) {}
+  function saveBest(t) {
+    if (best === null || t < best) {
+      best = t;
+      try { localStorage.setItem('dashman-best', String(t)); } catch (e) {}
+      return true;
+    }
+    return false;
+  }
+
+  // ---------------------------------------------------------------------
+  // Sound (tiny WebAudio blips, no files). Starts after the first click/key.
+  // ---------------------------------------------------------------------
+  let audio = null, muted = false;
+  try { muted = localStorage.getItem('dashman-muted') === '1'; } catch (e) {}
+  function ensureAudio() {
+    if (audio || muted) return;
+    try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audio = null; }
+  }
+  function tone(freq, dur, type = 'square', vol = 0.05, to = null, delay = 0) {
+    if (!audio || muted) return;
+    const t0 = audio.currentTime + delay;
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = type; o.frequency.setValueAtTime(freq, t0);
+    if (to) o.frequency.exponentialRampToValueAtTime(to, t0 + dur);
+    g.gain.setValueAtTime(vol, t0); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g).connect(audio.destination); o.start(t0); o.stop(t0 + dur + 0.02);
+  }
+  const sfx = {
+    dash:  () => tone(280, 0.14, 'sawtooth', 0.05, 900),
+    gate:  () => { tone(660, 0.12, 'triangle', 0.08); tone(880, 0.18, 'triangle', 0.08, null, 0.12); },
+    ready: () => tone(520, 0.1, 'square', 0.04),
+    lose:  () => { tone(330, 0.25, 'sawtooth', 0.07, 80); },
+    win:   () => [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.16, 'triangle', 0.08, null, i * 0.09)),
+  };
+  game.onEvent = name => { if (sfx[name]) sfx[name](); };
+
+  function setMuted(m) {
+    muted = m;
+    try { localStorage.setItem('dashman-muted', m ? '1' : '0'); } catch (e) {}
+    $('btn-sound').textContent = m ? 'Sound: off' : 'Sound: on';
+    if (!m) ensureAudio();
+  }
+  setMuted(muted);
+
+  // ---------------------------------------------------------------------
+  // Flow
+  // ---------------------------------------------------------------------
+  const TITLE = 'Dashman Escape';
+  let typeTimer = null;
+
+  function runIntro() {
+    mode = 'intro'; show('intro');
+    $('intro-extra').classList.add('hidden');
+    const typed = $('typed'); typed.textContent = '';
+    clearInterval(typeTimer);
+    let i = 0;
+    typeTimer = setInterval(() => {
+      typed.textContent = TITLE.slice(0, ++i);
+      if (i >= TITLE.length) { clearInterval(typeTimer); setTimeout(() => { $('intro-extra').classList.remove('hidden'); $('btn-start').focus({ preventScroll: true }); }, 350); }
+    }, 55);
+  }
+
+  function skipIntro() {
+    clearInterval(typeTimer);
+    $('typed').textContent = TITLE;
+    $('intro-extra').classList.remove('hidden');
+  }
+
+  function startRound() {
+    ensureAudio();
+    game.reset();
+    keys.clear(); stick = null; recomputeInput();
+    mode = 'play'; show(null); acc = 0; last = performance.now();
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  }
+
+  function pause() { if (mode !== 'play') return; mode = 'pause'; show('pause'); $('btn-resume').focus({ preventScroll: true }); }
+  function resume() { if (mode !== 'pause') return; mode = 'play'; show(null); last = performance.now(); acc = 0; if (document.activeElement) document.activeElement.blur(); }
+
+  function endRound() {
+    mode = 'end';
+    const won = game.escaped;
+    let line = 'Time: ' + game.time.toFixed(1) + 's';
+    if (won) {
+      const isNew = saveBest(game.time);
+      line += isNew ? '<br>New best time!' : '';
+    }
+    if (best !== null) line += '<br>Best escape: ' + best.toFixed(1) + 's';
+    const title = $('end-title');
+    title.textContent = won ? 'Escape success!' : 'You were caught!';
+    title.className = won ? 'result-win' : 'result-lose';
+    $('end-stats').innerHTML = line;
+    (won ? sfx.win : sfx.lose)();
+    // short grace period so the click/key that ended the round can't press a button
+    show('end');
+    const btns = [$('btn-restart'), $('btn-menu')];
+    btns.forEach(b => b.disabled = true);
+    setTimeout(() => { btns.forEach(b => b.disabled = false); $('btn-restart').focus({ preventScroll: true }); }, 350);
+  }
+
+  $('btn-start').addEventListener('click', startRound);
+  $('btn-restart').addEventListener('click', startRound);
+  $('btn-menu').addEventListener('click', runIntro);
+  $('btn-resume').addEventListener('click', resume);
+  $('btn-pause').addEventListener('click', pause);
+  $('btn-sound').addEventListener('click', e => { setMuted(!muted); e.currentTarget.blur(); });
+  screens.intro.addEventListener('pointerdown', e => { if (e.target.closest('button')) return; if ($('intro-extra').classList.contains('hidden')) skipIntro(); });
+  screens.pause.addEventListener('pointerdown', e => { if (!e.target.closest('button')) resume(); });
+
+  // ---------------------------------------------------------------------
+  // Input
+  // ---------------------------------------------------------------------
+  const keys = new Set();
+  const MOVE = {
+    KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down',
+    KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
+  };
+  let stick = null;                       // active touch joystick {id, ox, oy, x, y}
+  let pointer = { x: W / 2, y: H / 2, seen: false };
+
+  function recomputeInput() {
+    let x = 0, y = 0;
+    if (keys.has('left')) x -= 1;
+    if (keys.has('right')) x += 1;
+    if (keys.has('up')) y -= 1;
+    if (keys.has('down')) y += 1;
+    if (x && y) { x *= Math.SQRT1_2; y *= Math.SQRT1_2; }       // no faster diagonals
+    if (stick) {
+      const dx = stick.x - stick.ox, dy = stick.y - stick.oy, d = Math.hypot(dx, dy);
+      if (d > 12) { const m = Math.min(d / 70, 1); x += dx / d * m; y += dy / d * m; }
+      const len = Math.hypot(x, y); if (len > 1) { x /= len; y /= len; }
+    }
+    game.input.x = x; game.input.y = y;
+  }
+
+  function toGame(e) {
+    const r = canvas.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H };
+  }
+
+  window.addEventListener('keydown', e => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    ensureAudio();
+    if (e.code === 'KeyM') { setMuted(!muted); return; }
+    if (mode === 'intro') {
+      if (e.code === 'Enter' || e.code === 'Space') {
+        if ($('intro-extra').classList.contains('hidden')) skipIntro(); else startRound();
+        e.preventDefault();
+      }
+      return;
+    }
+    if (mode === 'end') {
+      if (e.code === 'KeyR' || e.code === 'Enter') { if (!$('btn-restart').disabled) startRound(); e.preventDefault(); }
+      else if (e.code === 'Escape') { if (!$('btn-menu').disabled) runIntro(); }
+      return;
+    }
+    if (e.code === 'KeyP' || e.code === 'Escape') { mode === 'play' ? pause() : resume(); e.preventDefault(); return; }
+    if (mode === 'pause') return;
+    if (MOVE[e.code]) { keys.add(MOVE[e.code]); recomputeInput(); e.preventDefault(); }
+    else if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) game.dash(pointer.x, pointer.y); }
+  });
+  window.addEventListener('keyup', e => { if (MOVE[e.code]) { keys.delete(MOVE[e.code]); recomputeInput(); } });
+  window.addEventListener('blur', () => { keys.clear(); recomputeInput(); pause(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+
+  stage.addEventListener('contextmenu', e => e.preventDefault());
+  stage.addEventListener('pointermove', e => {
+    const p = toGame(e); pointer.x = p.x; pointer.y = p.y; pointer.seen = true;
+    if (stick && e.pointerId === stick.id) { stick.x = p.x; stick.y = p.y; recomputeInput(); }
+  });
+  canvas.addEventListener('pointerdown', e => {
+    if (mode !== 'play') return;
+    ensureAudio();
+    const p = toGame(e); pointer.x = p.x; pointer.y = p.y; pointer.seen = true;
+    if (e.pointerType === 'touch') {
+      if (p.x < W * 0.45 && !stick) {          // left side: floating joystick
+        stick = { id: e.pointerId, ox: p.x, oy: p.y, x: p.x, y: p.y };
+        canvas.setPointerCapture(e.pointerId); recomputeInput();
+      } else if (p.x >= W * 0.45) {            // right side: tap to dash
+        game.dash(p.x, p.y);
+      }
+    } else if (e.button === 0) {
+      game.dash(p.x, p.y);
+    }
+  });
+  const endStick = e => { if (stick && e.pointerId === stick.id) { stick = null; recomputeInput(); } };
+  canvas.addEventListener('pointerup', endStick);
+  canvas.addEventListener('pointercancel', endStick);
+
+  if (!window.matchMedia('(pointer: coarse)').matches)
+    document.querySelectorAll('.touch-only').forEach(el => el.style.display = 'none');
+
+  // ---------------------------------------------------------------------
+  // Rendering
+  // ---------------------------------------------------------------------
+  const COL = { bg: '#d3d3d3', wall: '#a9a9a9', red: '#e5484d', green: '#1fa84a', gateGreen: '#12a150', blue: '#2a4de0', cyan: '#00c8d4' };
+
+  function stickman(x, y, color, lw = 3) {
+    if (x < -20 || x > W + 20) return;
+    ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.arc(x, y - 25, 10, 0, Math.PI * 2);
+    ctx.moveTo(x, y - 15); ctx.lineTo(x, y + 15);
+    ctx.moveTo(x, y - 10); ctx.lineTo(x - 18, y + 8);
+    ctx.moveTo(x, y - 10); ctx.lineTo(x + 18, y + 8);
+    ctx.moveTo(x, y + 15); ctx.lineTo(x - 12, y + 35);
+    ctx.moveTo(x, y + 15); ctx.lineTo(x + 12, y + 35);
+    ctx.stroke();
+  }
+
+  function drawDashUI(g) {
+    const ux = W - 80, uy = H - 80, r = 35;
+    ctx.beginPath(); ctx.arc(ux, uy, r, 0, Math.PI * 2);
+    ctx.fillStyle = COL.cyan; ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = COL.red; ctx.stroke();
+    if (!g.cooling) {
+      ctx.strokeStyle = COL.blue; ctx.lineWidth = 4; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(ux - 15, uy); ctx.lineTo(ux + 15, uy);
+      ctx.moveTo(ux + 5, uy - 10); ctx.lineTo(ux + 15, uy); ctx.lineTo(ux + 5, uy + 10);
+      ctx.stroke();
+      ctx.fillStyle = '#000'; ctx.font = 'bold 26px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.fillText(String(g.dashes), ux + 18, uy + 32);
+    } else {
+      ctx.fillStyle = COL.red; ctx.font = 'bold 34px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(Math.max(1, Math.ceil(g.coolLeft))), ux, uy + 2);
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 5;                       // progress ring
+      ctx.beginPath(); ctx.arc(ux, uy, r + 8, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (1 - g.coolLeft / COOLDOWN)); ctx.stroke();
+    }
+  }
+
+  function render() {
+    const g = game, k = canvas.width / W;
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    ctx.fillStyle = mode === 'intro' || mode === 'end' ? '#000' : COL.bg;
+    ctx.fillRect(0, 0, W, H);
+    if (mode === 'intro' || mode === 'end') return;
+
+    // walls
+    ctx.fillStyle = COL.wall; ctx.fillRect(0, 0, 20, H);
+    ctx.fillStyle = COL.red;
+    if (g.gateOpen) {
+      ctx.fillRect(W - 20, 0, 20, H / 2 - GATE_HALF_H);
+      ctx.fillRect(W - 20, H / 2 + GATE_HALF_H, 20, H / 2 - GATE_HALF_H);
+      ctx.strokeStyle = COL.gateGreen; ctx.lineWidth = 3;
+      ctx.strokeRect(W - 20, H / 2 - GATE_HALF_H, 20, GATE_HALF_H * 2);
+      ctx.fillStyle = COL.gateGreen; ctx.font = 'bold 26px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.fillText('GATE OPEN!', W - 200, H / 2 - 80);
+    } else {
+      ctx.fillRect(W - 20, 0, 20, H);
+    }
+
+    if (g.dashing) g.trail.forEach(p => stickman(p.x, p.y, COL.blue, 1));
+    stickman(g.px, g.py, COL.green);
+    g.enemies.forEach(e => { if (e.active) stickman(e.x, e.y, '#000'); });
+
+    // HUD
+    ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+    ctx.fillStyle = '#111'; ctx.font = 'bold 26px ui-monospace, Consolas, monospace';
+    ctx.fillText('Time ' + g.time.toFixed(1) + 's', 40, 38);
+    if (best !== null) ctx.fillText('Best ' + best.toFixed(1) + 's', 40, 68);
+    const gp = g.gatePhase();
+    ctx.fillStyle = gp.open ? COL.gateGreen : COL.red; ctx.textAlign = 'center';
+    ctx.fillText((gp.open ? 'Gate closes in ' : 'Gate opens in ') + gp.secs.toFixed(1) + 's', W / 2, 38);
+    drawDashUI(g);
+
+    // touch joystick
+    if (stick) {
+      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.fillStyle = 'rgba(0,0,0,.08)';
+      ctx.beginPath(); ctx.arc(stick.ox, stick.oy, 70, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      const dx = stick.x - stick.ox, dy = stick.y - stick.oy, d = Math.hypot(dx, dy) || 1, m = Math.min(d, 70);
+      ctx.fillStyle = 'rgba(0,0,0,.35)';
+      ctx.beginPath(); ctx.arc(stick.ox + dx / d * m, stick.oy + dy / d * m, 28, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Main loop: fixed 60 Hz simulation, rendering on every animation frame
+  // ---------------------------------------------------------------------
+  let last = performance.now(), acc = 0;
+  function frame(now) {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    if (mode === 'play') {
+      acc += dt;
+      while (acc >= TICK && !game.caught && !game.escaped) { game.tick(); acc -= TICK; }
+      if (game.caught || game.escaped) endRound();
+    }
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  runIntro();
+})();
+</script>
+</body>
+</html>

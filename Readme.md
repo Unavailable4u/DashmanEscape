@@ -1,57 +1,78 @@
-# WinBGIm 64 bit
+# Dashman Escape
 
-![example branch main](https://github.com/ki9gpin/WinBGIm-64/actions/workflows/cmake.yml/badge.svg)
+[![Build](https://github.com/Unavailable4u/DashmanEscape/actions/workflows/cmake.yml/badge.svg)](https://github.com/Unavailable4u/DashmanEscape/actions/workflows/cmake.yml)
 
-Solution for graphics.h libbgi error
+A small stickman survival game: slip through the right-hand gate while it is **open**, and don't get caught.
 
-This build of libbgi.a is compatible with 64 bit compiler.
-Which means you can link against it without linker error or 
-where linker says it can't find libbgi.a cause 64 bit compiler 
-ignores 32 bit build of the library.
+## ▶ Play in your browser
 
+**https://unavailable4u.github.io/DashmanEscape/**
 
-Win32 system calls have been updated to reflect the changes in win32 api for 64 bit compatibility.
+Works on desktop and on phones/tablets (landscape). No install.
 
-Link to original source http://winbgim.codecutter.org/
+## How to play
 
+| | Keyboard / mouse | Touch |
+|---|---|---|
+| Move | `W` `A` `S` `D` or arrow keys | drag on the **left** side |
+| Dash | left-click toward the cursor (or `Space`) | tap on the **right** side |
+| Pause | `P` or `Esc` | Pause button |
+| Mute | `M` | Sound button |
 
+* The gate in the right wall is open for 3 s out of every 8 s (see the countdown at the top).
+* A new stickman joins the chase every 2 s. You are faster than they are, but there are six of them.
+* You get **3 dashes** (200 px each); after the third one they are on a **10 s cooldown**.
+* Your best escape time is remembered.
 
-### To Build and Run
-####  You can build and run this project directly and write your graphics program on top of it. 
-###### For that
-* #####        Clone the repo using 
-      
-      git clone https://github.com/ki9gpin/WinBGIm-64
+## Repository layout
 
-* #####       Make sure GCC and CMake are installed properly and accessible from command line. Otherwise  insatll GCC (TDM64 or Mingw64) . Install CMake .
+| Path | What it is |
+|---|---|
+| `docs/index.html` | The browser version (single file, no dependencies). Served by GitHub Pages. |
+| `game/dashman.cpp` | The original native Windows version (C++ / WinBGIm). Same rules. |
+| `libbgi/` | WinBGIm-64, the `graphics.h` library the native version uses ([upstream](https://github.com/ki9gpin/WinBGIm-64), original source [winbgim.codecutter.org](http://winbgim.codecutter.org/)). |
+| `prototypes/` | An early "glide dash" experiment, not part of the build. |
+| `tests/web/` | Headless-browser tests for the web version. |
 
-#### VS Code
+## Hosting your own copy on GitHub Pages
 
-* #####       If You are using VS Code then open the WinBGIm-64 folder there. 
+1. Fork / push this repo.
+2. **Settings → Pages → Build and deployment → Source: _GitHub Actions_**.
+3. Push to `main` (or run the *Deploy web version to GitHub Pages* workflow). The site appears at `https://<you>.github.io/<repo>/`.
 
-* #####       VS code will suggest necessary extensions install them.  Or manually search for cmake in extensions and install the ones from microsoft. 
+(Alternative without the workflow: Source = *Deploy from a branch*, branch `main`, folder `/docs`.)
 
-* #####       You will see a bar with cmake functionality down in the VS Code window or just close VS Code and reopen the folder and you will see the expected bar.
+## Building the native Windows version
 
-* #####         If you see the bar then to build the project click on build and if you can't see the bar then you can build manually by  pressing CTRL+SHIFT+P to get command pallete and selecting CMake Build.  
+Requires CMake and a 64-bit MinGW-w64 GCC (TDM-GCC, MSYS2, WinLibs, …).
 
-* #####       May be watching a video tutorial will help you if you are confused .It's easier than you think.
- 
-* #####       You can then go to *test* folder and modify *test.cpp* or write your own graphics code in the file.
+```bat
+cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+build\dashman.exe
+```
 
-#### Code::Blocks
+Cross-compiling from Linux/macOS:
 
-* #####       Make sure CMake and MinGW are added to path
+```sh
+sudo apt install g++-mingw-w64-x86-64 cmake
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build          # -> build/dashman.exe (static, runs without MinGW installed)
+```
 
-      echo %PATH%
+Every push also builds `dashman.exe` in CI; download it from the workflow run's **Artifacts**, or from **Releases** when you push a tag such as `v1.0`.
 
-If not, add them to path
+In VS Code, open the folder and use the CMake Tools extension (Configure → Build → Run `dashman`). Edit `game/dashman.cpp` to change the game.
 
-      set PATH=%PATH%;C:\Program Files\CMake\bin;C:/Program Files/CodeBlocks/MinGW/bin
+## Running the web tests
 
-* #####       Build using cmake
+```sh
+cd tests/web
+npm install
+npx playwright install chromium
+npm test            # SHOTS=out npm test  also saves screenshots
+```
 
-      cmake -G "MinGW Makefiles"
-      cmake --build .
- 
-* #####       You can then go to *test* folder and modify *test.cpp* or write your own graphics code in the file.
+## Credits
+
+The `libbgi/` library is the 64-bit port of WinBGIm by ki9gpin, based on the University of Colorado WinBGIm. Check the upstream projects for their licence terms.
