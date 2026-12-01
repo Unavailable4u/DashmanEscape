@@ -1,11 +1,41 @@
+// Headless-browser tests for the web game (docs/).
+//   cd tests/web && npm install && npx playwright install chromium && npm test
+// Set SHOTS=some/dir to also save screenshots. The simulation itself is covered by tests/unit.
 const { chromium } = require('playwright');
-// Headless browser tests for docs/index.html.   Run:  npm install && npx playwright install chromium && npm test
-// Set SHOTS=some/dir to also save screenshots.
-const path = require('path').resolve(__dirname, '../../docs/index.html');
+const http = require('http'), fs = require('fs'), nodePath = require('path');
+
+const DOCS = nodePath.resolve(__dirname, '../../docs');
+const FILE_URL = 'file://' + nodePath.join(DOCS, 'index.html');
+const BOT = fs.readFileSync(nodePath.resolve(__dirname, '../unit/bot.js'), 'utf8');
 const SHOTS = process.env.SHOTS;
-if (SHOTS) require('fs').mkdirSync(SHOTS, { recursive: true });
+if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
 let fails = 0;
 const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
+const shot = (page, name) => SHOTS ? page.screenshot({ path: SHOTS + '/' + name + '.png' }) : null;
+
+// tiny static server so the service worker / manifest can be tested over http
+function serve() {
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+  return new Promise(res => {
+    const srv = http.createServer((req, rsp) => {
+      const f = nodePath.join(DOCS, req.url.split('?')[0] === '/' ? 'index.html' : decodeURIComponent(req.url.split('?')[0]));
+      if (!f.startsWith(DOCS) || !fs.existsSync(f)) { rsp.writeHead(404); return rsp.end(); }
+      rsp.writeHead(200, { 'content-type': types[nodePath.extname(f)] || 'application/octet-stream' }); rsp.end(fs.readFileSync(f));
+    }).listen(0, () => res(srv));
+  });
+}
+
+const G = fn => `(() => { const g = Dashman.Game, s = g.s; ${fn} })()`;
+const state = page => page.evaluate(G('return { st: g.state, out: s && s.outcome, t: s && s.time, x: s && s.player.x, y: s && s.player.y, swings: s && s.stats.swings, dashes: s && s.stats.dashes, hp: s && s.player.hp, mode: g.run && g.run.mode };'));
+// Replace keyboard polling with the test bot so a whole level can be played through the real loop.
+const useBot = (page, skill) => page.evaluate(({ src, skill }) => {
+  const module = {}; new Function('module', src)(module);
+  const I = Dashman.Input; I.__poll = I.__poll || I.poll;
+  const bot = module.exports(Dashman, Dashman.Game.s, skill);
+  I.poll = () => bot();
+}, { src: BOT, skill });
+const noBot = page => page.evaluate(() => { const I = Dashman.Input; if (I.__poll) I.poll = I.__poll; });
+const waitFor = async (page, fn, ms) => { try { await page.waitForFunction(fn, null, { timeout: ms || 5000 }); return true; } catch (e) { return false; } };
 
 (async () => {
   const browser = await chromium.launch();
@@ -14,165 +44,166 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   const errors = [];
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
-  await page.goto('file://' + path);
+  await page.goto(FILE_URL);
+  await page.waitForTimeout(500);
 
-  // --- intro
-  await page.waitForTimeout(1500);
-  if (SHOTS) await page.screenshot({ path: SHOTS + '/1-intro.png' });
-  ok(await page.isVisible('#btn-start'), 'intro shows Start button after typewriter');
+  // ---------------------------------------------------------------- menus
+  ok(await page.isVisible('#s-title'), 'title screen visible');
+  ok(await page.evaluate(() => document.title === 'Dashman Escape' && !!Dashman.Sim && !!Dashman.Render), 'scripts loaded');
+  await shot(page, '1-title');
+  await page.click('[data-go=levels]');
+  const lv = await page.evaluate(() => Array.from(document.querySelectorAll('.lvl')).map(b => b.disabled));
+  ok(lv.length === 12 && lv[0] === false && lv.slice(1).every(Boolean), 'level select: 12 levels, only the first is unlocked');
+  await shot(page, '2-levels');
+  await page.click('[data-go=title]'); await page.click('[data-go=howto]');
+  ok(await page.isVisible('#s-howto'), 'how-to screen opens'); await shot(page, '3-howto');
+  await page.keyboard.press('Escape');
+  ok(await page.isVisible('#s-title'), 'Escape goes back to the title');
 
-  // --- start
-  await page.click('#btn-start');
-  await page.waitForTimeout(300);
-  ok(await page.evaluate(() => !document.getElementById('intro').classList.contains('on')), 'intro hidden after start');
-
-  // --- rules (drive the sim directly for determinism)
-  const r = await page.evaluate(() => {
-    const g = window.__dashman, out = {};
-    g.rng = () => 0.5; g.reset();
-    // entering: walks in, can't dash yet
-    out.dashWhileEntering = g.dash(500, 400);
-    for (let i = 0; i < 40; i++) g.tick();
-    out.entered = !g.entering && g.px >= 60;
-    // gate cycle: closed until 5s, open 5-8s
-    g.reset(); g.entering = false; g.px = 300; g.py = 100;
-    g.enemies.forEach(e => e.active = false);
-    const states = {};
-    for (let t = 0; t < 60*9; t++) { g.enemies.forEach(e=>{e.active=false; e.x=1500; e.y=700}); g.tick(); const s = Math.floor(g.time); states[s] = g.gateOpen; }
-    out.gate = states;
-    // dash clamps to the arena and consumes 3 dashes then cooldown
-    g.reset(); g.entering = false; g.px = 100; g.py = 400; g.enemies.forEach(e=>{e.active=false;e.x=1500;e.y=700});
-    out.d1 = g.dash(-5000, 400);
-    for (let i = 0; i < 30; i++) g.tick();
-    out.leftClamp = g.px;
-    g.dash(100, -5000); for (let i = 0; i < 30; i++) g.tick();
-    out.topClamp = g.py;
-    g.dash(5000, 5000); for (let i = 0; i < 30; i++) g.tick();
-    out.dashesAfter3 = g.dashes; out.cooling = g.cooling;
-    out.dash4 = g.dash(300, 300);
-    for (let i = 0; i < 60*10 + 2; i++) { g.caught = false; g.tick(); }
-    out.recovered = !g.cooling && g.dashes === 3;
-    // closed gate is a wall; open gate lets you win
-    g.reset(); g.entering = false; g.py = 395; g.px = 1480; g.enemies.forEach(e=>{e.active=false;e.x=10;e.y=10});
-    g.time = 1; g.input.x = 1; g.input.y = 0; for (let i = 0; i < 30; i++) g.tick();
-    out.closedWallX = g.px; out.closedEscaped = g.escaped;
-    g.reset(); g.entering = false; g.py = 395; g.px = 1480; g.enemies.forEach(e=>{e.active=false;e.x=10;e.y=10});
-    g.time = 5.5; g.input.x = 1; g.input.y = 0; for (let i = 0; i < 30; i++) g.tick();
-    out.openEscaped = g.escaped;
-    // gate open but wrong height -> no escape
-    g.reset(); g.entering = false; g.py = 100; g.px = 1480; g.enemies.forEach(e=>{e.active=false;e.x=10;e.y=10});
-    g.time = 5.5; g.input.x = 1; g.input.y = 0; for (let i = 0; i < 30; i++) g.tick();
-    out.wrongHeight = g.escaped;
-    // caught
-    g.reset(); g.entering = false; g.px = 400; g.py = 400; g.enemies[0].active = true; g.enemies[0].x = 420; g.enemies[0].y = 400; g.time = 0.1; g.tick();
-    out.caught = g.caught;
-    // enemies spawn every 2s
-    g.reset(); g.entering = false; g.px = 100; g.py = 400; let act = [];
-    for (let t = 0; t < 60*11; t++) { g.px = 100; g.py = 400; g.caught = false; g.tick(); if (t % 60 === 59) act.push(g.enemies.filter(e => e.active).length); }
-    out.spawn = act;
-    // enemies don't stack (several seeds, plus the exactly-stacked worst case)
-    let minD = 1e9;
-    for (let seed = 0; seed < 6; seed++) {
-      let st = seed + 1; g.rng = () => (st = (st * 16807) % 2147483647) / 2147483647;
-      g.reset(); g.entering = false; g.px = 100; g.py = 400; g.time = 11;
-      if (seed === 0) g.enemies.forEach(e => { e.y = 400; });          // all spawn on the same spot
-      for (let t = 0; t < 60*10; t++) {
-        g.px = 100; g.py = 400; g.caught = false; g.tick();
-        for (let i=0;i<6;i++) for (let j=0;j<i;j++){ const a=g.enemies[i],b=g.enemies[j];
-          if(t>60&&a.active&&b.active&&Math.hypot(a.x-100,a.y-400)>90&&Math.hypot(b.x-100,b.y-400)>90) minD=Math.min(minD,Math.hypot(a.x-b.x,a.y-b.y)); }
-      }
-    }
-    out.minSep = minD;
-    // diagonal movement normalized
-    g.reset(); g.entering = false; g.px = 700; g.py = 400; g.enemies.forEach(e=>{e.active=false});
-    g.input.x = Math.SQRT1_2; g.input.y = Math.SQRT1_2; const x0 = g.px, y0 = g.py; g.tick();
-    out.diagSpeed = Math.hypot(g.px - x0, g.py - y0);
-    return out;
-  });
-  console.log(JSON.stringify(r));
-  ok(r.dashWhileEntering === false, 'cannot dash while entering');
-  ok(r.entered, 'player walks in then gains control');
-  ok([0,1,2,3,4].every(s => r.gate[s] === false) && [5,6,7].every(s => r.gate[s] === true) && r.gate[8] === false, 'gate closed 0-5s, open 5-8s, closed again at 8s');
-  ok(r.leftClamp >= 40 && r.topClamp >= 40, 'dashing cannot leave the arena (left/top)');
-  ok(r.dashesAfter3 === 0 && r.cooling && r.dash4 === false, '3 dashes then cooldown blocks the 4th');
-  ok(r.recovered, 'dashes recharge after 10s cooldown');
-  ok(r.closedWallX <= 1490.01 && !r.closedEscaped, 'closed gate is a solid wall');
-  ok(r.openEscaped, 'walking through the open gate wins');
-  ok(!r.wrongHeight, 'open gate only counts at the gate height');
-  ok(r.caught, 'enemy within 35px catches the player');
-  ok(JSON.stringify(r.spawn) === JSON.stringify([1,1,2,2,3,3,4,4,5,5,6]) || r.spawn[10] === 6, 'enemies spawn one every 2s: ' + r.spawn);
-  ok(r.minSep >= 25, 'chasers keep their distance (min sep ' + r.minSep.toFixed(1) + ')');
-  ok(Math.abs(r.diagSpeed - 3.5) < 0.01, 'diagonal speed normalised');
-
-  // --- real input path: keyboard + mouse dash
-  await page.evaluate(() => { const g = window.__dashman; g.rng = () => 0.1; });
-  await page.keyboard.press('Escape');   // pause
-  ok(await page.evaluate(() => document.getElementById('pause').classList.contains('on')), 'Esc pauses');
-  await page.keyboard.press('KeyP');
-  ok(await page.evaluate(() => !document.getElementById('pause').classList.contains('on')), 'P resumes');
-  await page.evaluate(() => { const g = window.__dashman; g.reset(); });
-  await page.waitForTimeout(700);
-  const before = await page.evaluate(() => ({ x: window.__dashman.px, y: window.__dashman.py }));
-  await page.keyboard.down('KeyD'); await page.waitForTimeout(300); await page.keyboard.up('KeyD');
-  const afterKey = await page.evaluate(() => window.__dashman.px);
-  ok(afterKey > before.x + 20, 'holding D moves right (' + before.x.toFixed(0) + ' -> ' + afterKey.toFixed(0) + ')');
-  const dashesBefore = await page.evaluate(() => window.__dashman.dashes);
-  await page.mouse.click(700, 500);
-  await page.waitForTimeout(50);
-  ok(await page.evaluate(() => window.__dashman.dashes) === dashesBefore - 1, 'left-click dashes');
-  if (SHOTS) await page.screenshot({ path: SHOTS + '/2-play-dash.png' });
-
-  // enemies appear; take a mid-game screenshot with open gate
-  await page.evaluate(() => { const g = window.__dashman; g.time = 12.9; g.enemies.forEach((e,i)=>{ e.active = i<4; e.x = 900 + i*120; e.y = 150 + i*150; }); g.px = 500; g.py = 400; });
+  // ---------------------------------------------------------------- controls
+  await page.click('[data-go=levels]'); await page.click('.lvl >> nth=0');
+  ok(await waitFor(page, () => Dashman.Game.state === 'playing'), 'campaign level 1 starts');
+  await page.waitForTimeout(1300);                               // walk-in
+  let a = await state(page);
+  await page.keyboard.down('KeyD'); await page.waitForTimeout(500); await page.keyboard.up('KeyD');
+  let b = await state(page);
+  ok(b.x > a.x + 40, 'D key moves Dashman right (' + Math.round(a.x) + ' -> ' + Math.round(b.x) + ')');
+  await page.keyboard.press('KeyJ'); await page.waitForTimeout(150);
+  ok((await state(page)).swings === 1, 'J throws a punch');
+  await page.waitForTimeout(500);
+  await page.mouse.move(900, 300); await page.mouse.down({ button: 'left' }); await page.mouse.up({ button: 'left' }); await page.waitForTimeout(150);
+  ok((await state(page)).swings === 2, 'left click throws a punch');
+  await page.waitForTimeout(500);
+  await page.keyboard.press('Space'); await page.waitForTimeout(100);
+  ok((await state(page)).dashes === 1, 'Space dashes');
   await page.waitForTimeout(400);
-  if (SHOTS) await page.screenshot({ path: SHOTS + '/3-play-gate.png' });
+  await page.mouse.down({ button: 'right' }); await page.mouse.up({ button: 'right' }); await page.waitForTimeout(100);
+  ok((await state(page)).dashes === 2, 'right click dashes');
+  await shot(page, '4-playing');
 
-  // end screen: lose
-  await page.evaluate(() => { const g = window.__dashman; g.enemies[0].active = true; g.enemies[0].x = g.px + 5; g.enemies[0].y = g.py; });
-  await page.waitForTimeout(500);
-  ok(await page.evaluate(() => document.getElementById('end').classList.contains('on')), 'end screen shows after being caught');
-  await page.waitForTimeout(500);
-  if (SHOTS) await page.screenshot({ path: SHOTS + '/4-end-lose.png' });
-  await page.keyboard.press('KeyR');
-  await page.waitForTimeout(200);
-  ok(await page.evaluate(() => !document.getElementById('end').classList.contains('on') && window.__dashman.time < 1), 'R restarts');
+  // pause freezes the simulation
+  await page.keyboard.press('Escape'); await page.waitForTimeout(200);
+  ok((await state(page)).st === 'paused' && await page.isVisible('#s-pause'), 'Escape pauses');
+  const t1 = (await state(page)).t; await page.waitForTimeout(500);
+  ok((await state(page)).t === t1, 'time is frozen while paused');
+  await shot(page, '5-paused');
+  await page.click('[data-act=resume]'); await page.waitForTimeout(300);
+  ok((await state(page)).st === 'playing' && (await state(page)).t > t1, 'resume continues the game');
+  await page.keyboard.press('KeyP'); await page.waitForTimeout(150); await page.keyboard.press('KeyP'); await page.waitForTimeout(150);
+  ok((await state(page)).st === 'playing', 'P toggles pause');
 
-  // win path
-  await page.evaluate(() => { const g = window.__dashman; g.entering=false; g.time=5.2; g.px=1470; g.py=395; g.enemies.forEach(e=>{e.active=false;e.x=10;e.y=10}); g.input.x=1; });
-  await page.waitForTimeout(500);
-  ok(await page.evaluate(() => document.getElementById('end-title').textContent) === 'Escape success!', 'win screen');
-  if (SHOTS) await page.screenshot({ path: SHOTS + '/5-end-win.png' });
-  ok(await page.evaluate(() => localStorage.getItem('dashman-best')) !== null, 'best time saved to localStorage');
-  await page.click('#btn-menu'); await page.waitForTimeout(100);
-  ok(await page.evaluate(() => document.getElementById('intro').classList.contains('on')), 'menu button returns to title');
+  // ---------------------------------------------------------------- finishing a level (bot plays the real loop)
+  await page.evaluate(() => Dashman.UI.handlers.quit());
+  ok(await page.isVisible('#s-title'), 'quit returns to the title');
+  await page.evaluate(() => Dashman.UI.handlers.campaign(1));
+  await useBot(page, { dodge: 1, react: 0.12 });
+  ok(await waitFor(page, () => Dashman.Game.state === 'result', 70000), 'bot finishes level 1');
+  const res = await page.evaluate(() => ({ out: Dashman.Game.s.outcome, stars: Dashman.Game.s.result && Dashman.Game.s.result.stars, title: document.getElementById('res-title').textContent, save: JSON.parse(localStorage.getItem('dashman-save-v2')) }));
+  ok(res.out === 'escaped' && /escaped/i.test(res.title), 'level 1 escaped: "' + res.title + '"');
+  ok(res.save.campaign.levels[1] && res.save.campaign.levels[1].stars >= 1, 'progress saved (' + res.stars + ' stars)');
+  ok(await page.isVisible('#res-next'), 'result offers "next level"'); await shot(page, '6-result');
+  await page.click('#res-next');
+  ok(await waitFor(page, () => Dashman.Game.state === 'playing' && Dashman.Game.run.levelId === 2), 'next level starts (level 2)');
+  await page.evaluate(() => Dashman.UI.handlers.quit()); await noBot(page);
+  await page.click('[data-go=levels]');
+  ok(await page.evaluate(() => !document.querySelectorAll('.lvl')[1].disabled), 'level 2 is now unlocked');
 
-  ok(errors.length === 0, 'no console/page errors ' + JSON.stringify(errors));
+  // ---------------------------------------------------------------- fighting really hurts people
+  await page.evaluate(() => Dashman.UI.handlers.campaign(3));
+  const fight = await page.evaluate(() => new Promise(done => {
+    const g = Dashman.Game; const s = g.s, S = Dashman.Sim;
+    // freeze the live loop's input, then drive the sim directly
+    g.state = 'menu-test';
+    s.player.entering = false; s.player.x = 600; s.player.y = 400; s.spawnQueue = []; s.spawnIdx = 0;
+    S.step(s, {});
+    s.spawnQueue = [{ t: 0, type: 'chaser', x: 700, y: 400 }]; s.spawnIdx = 0;
+    let kills = 0;
+    for (let i = 0; i < 400 && !kills; i++) {
+      const e = s.enemies[0], near = e && e.spawnT <= 0 && Math.hypot(e.x - s.player.x, e.y - s.player.y) < 90;
+      S.step(s, { attack: near ? { x: e.x - s.player.x, y: e.y - s.player.y } : undefined });
+      for (const ev of s.events) if (ev.type === 'kill') kills++;
+    }
+    done({ kills, swings: s.stats.swings, combo: s.comboMax });
+  }));
+  ok(fight.kills === 1 && fight.swings >= 2, 'punching defeats an enemy (' + fight.swings + ' swings)');
+  await page.evaluate(() => Dashman.UI.handlers.quit());
+
+  // ---------------------------------------------------------------- classic keeps the original rules
+  await page.evaluate(() => Dashman.UI.handlers.classic());
+  await page.waitForTimeout(1300);
+  const cl = await page.evaluate(G('return { classic: s.classic, hp: s.player.hp, maxHp: s.player.maxHp };'));
+  ok(cl.classic && cl.hp === 1, 'classic mode: one-hit rules');
+  ok(await page.evaluate(() => getComputedStyle(document.getElementById('btn-attack')).display === 'none' || document.getElementById('touch').hidden), 'classic mode has no attack button');
+  await page.mouse.click(1000, 300); await page.waitForTimeout(150);
+  ok((await state(page)).dashes === 1, 'classic: left click dashes (original control)');
+  await waitFor(page, () => Dashman.Game.s.enemies.length > 0, 8000);
+  await page.evaluate(() => { const s = Dashman.Game.s, e = s.enemies[0]; s.player.dashing = false; s.player.x = e.x; s.player.y = e.y; });
+  ok(await waitFor(page, () => Dashman.Game.state === 'result', 20000), 'classic: an enemy touch ends the run');
+  const cr = await page.evaluate(() => ({ title: document.getElementById('res-title').textContent }));
+  ok(/defeated/i.test(cr.title), 'classic: defeat screen shown ("' + cr.title + '")'); await shot(page, '7-classic-dead');
+  await page.evaluate(() => Dashman.UI.handlers.quit());
+
+  // ---------------------------------------------------------------- endless
+  await page.evaluate(() => Dashman.UI.handlers.endless());
+  ok(await waitFor(page, () => Dashman.Game.state === 'playing' && Dashman.Game.run.mode === 'endless'), 'endless starts');
+  await useBot(page, { dodge: 1, react: 0.1 });
+  ok(await waitFor(page, () => Dashman.Game.state === 'result', 70000), 'endless stage 1 ends');
+  const en = await page.evaluate(() => ({ out: Dashman.Game.s.outcome, next: getComputedStyle(document.getElementById('res-next')).display !== 'none' }));
+  if (en.out === 'escaped') {
+    ok(en.next, 'endless offers the next stage');
+    await page.click('#res-next');
+    ok(await waitFor(page, () => Dashman.Game.state === 'playing' && Dashman.Game.run.stage === 2), 'endless stage 2 starts and keeps your score');
+  } else ok(true, 'endless run ended in defeat (allowed)');
+  await page.evaluate(() => Dashman.UI.handlers.quit()); await noBot(page);
+
+  // ---------------------------------------------------------------- settings persist
+  await page.click('[data-go=settings]');
+  await page.selectOption('#set-difficulty', 'hard'); await page.uncheck('#set-shake'); await page.fill('#set-music', '0.2');
+  await page.reload(); await page.waitForTimeout(400);
+  await page.click('[data-go=settings]');
+  const st = await page.evaluate(() => ({ d: document.getElementById('set-difficulty').value, sh: document.getElementById('set-shake').checked, m: document.getElementById('set-music').value, shakeFx: Dashman.Fx.settings.shake }));
+  ok(st.d === 'hard' && st.sh === false && st.m === '0.2' && st.shakeFx === false, 'settings persist across a reload');
+  await shot(page, '8-settings');
+  await page.evaluate(() => Dashman.UI.handlers.campaign(1));
+  ok(await page.evaluate(() => Dashman.Game.s.player.maxHp === 4), 'hard difficulty gives 4 hearts');
+  await page.evaluate(() => Dashman.UI.handlers.quit());
+  await page.click('[data-go=stats]'); ok(await page.isVisible('#s-stats') && (await page.textContent('#stats-list')).includes('Escapes'), 'stats screen');
+
+  // ---------------------------------------------------------------- corrupt save data must not break the game
+  await page.evaluate(() => localStorage.setItem('dashman-save-v2', '{not json'));
+  await page.reload(); await page.waitForTimeout(400);
+  ok(await page.isVisible('#s-title') && await page.evaluate(() => Dashman.Save.data.v === 2), 'corrupt save falls back to defaults');
+
+  // ---------------------------------------------------------------- touch
+  const tctx = await browser.newContext({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  const tp = await tctx.newPage();
+  tp.on('pageerror', e => errors.push('touch pageerror: ' + e.message));
+  await tp.goto(FILE_URL); await tp.waitForTimeout(400);
+  await tp.tap('[data-go=levels]'); await tp.tap('.lvl >> nth=0'); await tp.waitForTimeout(1400);
+  ok(await tp.isVisible('#btn-attack') && await tp.isVisible('#btn-dash') && await tp.isVisible('#btn-special'), 'touch: on-screen buttons shown');
+  const box = await tp.locator('#stage').boundingBox();
+  ok(box.width <= 844 && box.height <= 390 && Math.abs(box.width / box.height - 1530 / 790) < 0.02, 'touch: stage letterboxed to the phone screen');
+  await tp.tap('#btn-attack'); await tp.waitForTimeout(150);
+  ok((await state(tp)).swings === 1, 'touch: ATTACK button punches');
+  await tp.waitForTimeout(500);
+  await tp.tap('#btn-dash'); await tp.waitForTimeout(100);
+  ok((await state(tp)).dashes === 1, 'touch: DASH button dashes');
+  await shot(tp, '9-touch');
+  await tctx.close();
+
+  // ---------------------------------------------------------------- PWA over http
+  const srv = await serve(); const url = 'http://127.0.0.1:' + srv.address().port + '/';
+  const pctx = await browser.newContext(); const pp = await pctx.newPage();
+  pp.on('pageerror', e => errors.push('pwa pageerror: ' + e.message));
+  await pp.goto(url); await pp.waitForTimeout(400);
+  const sw = await pp.evaluate(async () => { try { const r = await navigator.serviceWorker.ready; return !!r.active; } catch (e) { return false; } });
+  ok(sw, 'service worker registers and activates');
+  const mf = await pp.evaluate(async () => { const r = await fetch('manifest.webmanifest'); const j = await r.json(); const icons = await Promise.all(j.icons.map(i => fetch(i.src).then(x => x.ok))); return { name: j.name, icons }; });
+  ok(mf.name === 'Dashman Escape' && mf.icons.every(Boolean), 'manifest valid, all icons reachable');
+  await pctx.close(); srv.close();
+
+  ok(errors.length === 0, 'no console / page errors' + (errors.length ? ': ' + errors.slice(0, 3).join(' | ') : ''));
   await browser.close();
-
-  // --- mobile landscape emulation
-  const b2 = await chromium.launch();
-  const mctx = await b2.newContext({ viewport: { width: 844, height: 390 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
-  const mp = await mctx.newPage(); const merr = [];
-  mp.on('pageerror', e => merr.push(e.message)); mp.on('console', m => m.type()==='error' && merr.push(m.text()));
-  await mp.goto('file://' + path); await mp.waitForTimeout(1500);
-  if (SHOTS) await mp.screenshot({ path: SHOTS + '/6-mobile-intro.png' });
-  await mp.tap('#btn-start'); await mp.waitForTimeout(800);
-  // joystick via touch
-  await mp.evaluate(() => { window.__dashman.enemies.forEach(e=>{e.x=1500;e.y=780;}); });
-  const cdp = await mctx.newCDPSession(mp);
-  const x0 = await mp.evaluate(() => window.__dashman.px);
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 100, y: 200, id: 1 }] });
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 190, y: 200, id: 1 }] });
-  await mp.waitForTimeout(400);
-  const x1 = await mp.evaluate(() => window.__dashman.px);
-  if (SHOTS) await mp.screenshot({ path: SHOTS + '/7-mobile-play.png' });
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  ok(x1 > x0 + 20, 'touch joystick moves the player (' + x0.toFixed(0) + ' -> ' + x1.toFixed(0) + ')');
-  const d0 = await mp.evaluate(() => window.__dashman.dashes);
-  await mp.touchscreen.tap(700, 100); await mp.waitForTimeout(80);
-  ok(await mp.evaluate(() => window.__dashman.dashes) === d0 - 1, 'tap on right side dashes');
-  ok(merr.length === 0, 'mobile: no errors ' + JSON.stringify(merr));
-  await b2.close();
-  console.log(fails ? fails + ' FAILED' : 'ALL PASSED');
+  console.log(fails ? `\n${fails} FAILED` : '\nall web tests passed');
   process.exit(fails ? 1 : 0);
-})();
+})().catch(e => { console.error(e); process.exit(1); });

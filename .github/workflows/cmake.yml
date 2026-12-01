@@ -40,7 +40,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # Headless-browser tests for the web version (docs/index.html).
+  # Simulation tests (no dependencies).
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/unit/sim.test.js
+
+  # Headless-browser tests for the web version (docs/).
   web-tests:
     runs-on: ubuntu-latest
     defaults:
